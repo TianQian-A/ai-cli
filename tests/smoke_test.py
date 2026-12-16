@@ -50,12 +50,13 @@ class SmokeTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         output = result.stdout + result.stderr
         self.assertIn("ai install", output)
+        self.assertIn("ai doctor", output)
         self.assertIn("CMD", output)
 
     def test_list_and_use(self):
         result = self.run_cli("--list")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("当前默认 agent: dsh", result.stdout)
+        self.assertIn("当前默认 agent:", result.stdout)
 
         result = self.run_cli("use", "codex")
         self.assertEqual(result.returncode, 0, result.stderr)

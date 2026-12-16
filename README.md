@@ -23,7 +23,7 @@
 - macOS / Linux 可用 zsh 或 Bash 4 及以上
 - 对应的 agent CLI
 - Markdown 渲染使用 `rich`；缺失时安装过程会自动安装到 `~/.local/share/ai/vendor`
-- 扫描 DSH 的 YAML 配置时需要 PyYAML；缺失时安装过程会自动安装到 `~/.local/share/ai/vendor`
+- 扫描 DSH/Aider 的 YAML 配置时需要 PyYAML；交互式扫描缺失时会提示安装到 `~/.local/share/ai/vendor`，非交互环境跳过扫描
 
 ## 安装
 
@@ -77,7 +77,7 @@ Windows 从源码安装时，在仓库根目录执行 `py -3 ai_cli.py install`�
 
 重复执行 `install` 会更新文件，不会重复追加配置片段。
 
-交互式安装先列出已安装的 agent，再扫描所选 agent 的模型配置。选择模型编号后，`ai` 会保存该 agent 的模型。直接回车保留已有的模型设置，输入 `0` 恢复使用 agent 自身的模型配置。非交互安装会跳过选择菜单。
+交互式安装先列出已安装的 agent（并显示就绪状态），再扫描所选 agent 的模型配置。选择模型编号后，`ai` 会保存该 agent 的模型。直接回车保留已有的模型设置，输入 `0` 恢复使用 agent 自身的模型配置。非交互安装会跳过选择菜单；只有一个就绪 agent 时会自动设为默认，多个或没有就绪 agent 时保持未设置并打印下一步提示，不会固定回退到 `dsh`。
 
 安装完成后，在终端重新加载 shell 配置或新开终端。
 
@@ -98,11 +98,15 @@ ai -a claude "解释这个仓库的目录结构"
 ```sh
 ai use codex
 ai use dsh
-ai use          # 查看当前默认 agent 和模型
-ai --list       # 查看 agent 安装状态
+ai use          # 查看当前默认 agent、模型和就绪状态
+ai --list       # 查看 agent 就绪状态、安装情况
+ai doctor       # 检查 agent、profile、模型和凭据配置
+ai doctor dsh   # 只检查指定 agent
 ```
 
-优先级从高到低：命令行显式指定、环境变量 `AI_AGENT`、保存的默认值、`dsh`。
+优先级从高到低：命令行显式指定、环境变量 `AI_AGENT`、保存的默认值。没有保存默认值时，如果只有一个就绪 agent 会自动使用它；多个就绪 agent 时需要运行 `ai use <agent>` 选择；没有就绪 agent 时运行 `ai doctor` 查看原因。
+
+`ai doctor` 会列出可执行文件、DSH 的 profile/模型/凭据变量名和权限状态；只显示环境变量名，不显示密钥值。其他 agent 的登录状态由 agent 自身管理，doctor 不做在线验证。
 
 各 agent 的模型选择独立保存。切回某个 agent 时，`ai` 会自动使用之前为它保存的模型。
 
@@ -147,6 +151,15 @@ export DSH_BIN=/path/to/dsh
 - `claude`：`~/.claude/settings*.json` 中的已配置模型
 - `gemini`：`~/.gemini/settings.json` 中的已配置模型
 - `aider`：`.aider.conf.yml` 中的已配置模型
+
+模型扫描只读取本地配置，不查询 provider 的在线模型列表，也不验证凭据是否有效。找不到 `dsh`、`codex` 等 agent 的当前模型配置时，会保留 agent 自身的默认配置。
+
+## DSH headless
+
+- 当前 DSH 的 shipped profile 会在首次运行时自动创建 `headless` profile；`ai-cli` 不手工改写或复制 DSH profile。
+- DSH headless 默认不使用 DSH GUI 保存的凭据存储。API Key 路由从启动环境、当前目录 `.env`、`$DSH_HOME/.env` 读取；默认 `deepseek-official` 路由通常需要 `DEEPSEEK_API_KEY`，自定义 provider 使用配置中的 `apiKeyEnv`。
+- 确实需要使用 GUI 已保存的凭据时，按 DSH 文档显式添加凭据相关 patch；安装流程不会自动启用。默认语言模型模板和自定义模型都通过 DSH 自己的配置组合，模型选择只写入 `agent-default-model` 的覆盖 patch。
+- DSH headless 没有交互审批通道；需要审批的工具调用会被拒绝。`ai-cli` 默认不附加放宽权限的参数，`AI_AGENT_ARGS` 由用户显式控制。
 
 ## 流水线
 

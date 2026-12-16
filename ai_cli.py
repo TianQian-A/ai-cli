@@ -67,21 +67,19 @@ def saved_default():
 
 
 def default_agent():
-    env = os.environ.get("AI_AGENT")
-    if env:
-        agent = env.strip()
-        source = "环境变量 AI_AGENT"
-    else:
-        saved = saved_default()
-        if saved:
-            agent = saved
-            source = str(config_file())
-        else:
-            agent = "dsh"
-            source = "默认值"
-    if agent not in AGENTS:
-        fail(f"ai: 不认识的 agent '{agent}'（支持 {' '.join(AGENTS)}），来源: {source}")
-    return agent, source
+    agent, source = configured_default()
+    if agent:
+        return agent, source
+    ready = ready_agents()
+    if len(ready) == 1:
+        return ready[0], "自动检测（唯一就绪）"
+    if ready:
+        fail(
+            "ai: 未设置默认 agent；就绪的 agent: "
+            + "、".join(ready)
+            + "。运行 ai use <agent> 选择。"
+        )
+    fail("ai: 未检测到就绪的 agent。运行 ai doctor 查看配置。")
 
 
 def find_dsh():
@@ -158,7 +156,8 @@ def usage():
   ai model [agent]       从已配置的模型中选择；默认使用当前 agent
   ai model [agent] --list   查看已配置的模型
   ai model [agent] --reset  清除 ai 保存的模型，恢复使用 agent 自身配置
-  ai --list              列出支持的 agent 与安装情况
+  ai --list              列出支持的 agent、就绪状态与安装情况
+  ai doctor [agent]      检查 agent、profile、模型与凭据配置
   ai install             安装当前脚本并配置 zsh/bash/PowerShell/CMD 入口
                          交互运行时会扫描模型配置并提示选择默认 agent 和模型
 环境变量 AI_AGENT 可临时覆盖默认 agent，AI_AGENT_ARGS 可附加自然语言入口传给当前 agent 的选项，
@@ -168,29 +167,48 @@ DSH_BIN 可指定 dsh 启动器路径。""",
 
 
 def agent_list():
-    agent, source = default_agent()
-    print(f"当前默认 agent: {agent}（{source}）")
-    selection = load_model_selections().get(agent)
-    if selection:
-        print(f"当前默认模型: {format_model_selection(selection)}")
+    agent, source = display_default()
+    if agent:
+        print(f"当前默认 agent: {agent}（{source}）")
+        selection = load_model_selections().get(agent)
+        if selection:
+            print(f"当前默认模型: {format_model_selection(selection)}")
+    else:
+        print("当前默认 agent: 未设置")
     for name in AGENTS:
-        path = find_agent(name)
+        info = agent_readiness(name)
         marker = "*" if name == agent else " "
-        if path:
-            print(f"{marker} {name:<9} 已安装  {path}")
-        else:
-            print(f"{marker} {name:<9} 未安装")
+        line = f"{marker} {name:<9} {readiness_label(info['status'])}"
+        if info.get("path"):
+            line += f"  {info['path']}"
+        print(line)
+        if info["status"] != "ready" and info.get("issues"):
+            print(f"    {info['issues'][0]}")
 
 
 def agent_use(args):
     if not args:
-        agent, source = default_agent()
+        agent, source = configured_default()
+        if not agent:
+            ready = ready_agents()
+            if len(ready) == 1:
+                agent, source = ready[0], "自动检测（唯一就绪）"
+            else:
+                print("当前默认 agent: 未设置")
+                if ready:
+                    print("就绪的 agent: " + "、".join(ready))
+                print("运行 ai use <agent> 选择。")
+                return 0
         print(f"当前默认 agent: {agent}（{source}）")
         saved = saved_default()
         if saved and saved != agent:
             print(f"已保存的默认 agent: {saved}（被 {source} 覆盖）")
         selection = load_model_selections().get(agent)
         print(f"当前模型: {format_model_selection(selection) or '使用 agent 自身配置'}")
+        info = agent_readiness(agent)
+        print(f"当前状态: {readiness_label(info['status'])}")
+        for issue in info["issues"]:
+            print(f"问题: {issue}")
         return 0
     if len(args) != 1:
         usage()
@@ -204,8 +222,10 @@ def agent_use(args):
     print(f"默认 agent 已切换为: {agent}（写入 {path}）")
     selection = load_model_selections().get(agent)
     print(f"当前模型: {format_model_selection(selection) or '使用 agent 自身配置'}")
-    if not find_agent(agent):
-        print(f"提示: 未检测到 {agent} 可执行文件", file=sys.stderr)
+    info = agent_readiness(agent)
+    print(f"当前状态: {readiness_label(info['status'])}")
+    for issue in info["issues"]:
+        print(f"注意: {issue}", file=sys.stderr)
     env = os.environ.get("AI_AGENT")
     if env:
         print(f"注意: 环境变量 AI_AGENT={env} 会覆盖该默认值", file=sys.stderr)
@@ -317,8 +337,24 @@ def ensure_vendor_package(module_name, distribution, purpose, fail_on_error=Fals
         raise ValueError(message)
 
 
-def ensure_yaml():
+def yaml_available():
+    return importlib.util.find_spec("yaml") is not None
+
+
+def ensure_yaml(allow_install=False):
+    if yaml_available():
+        return True
+    if not allow_install:
+        return False
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return False
+    raw = read_choice_line(
+        f"读取 DSH YAML 配置需要 PyYAML。是否安装到 {VENDOR_DIR}？[y/N]: "
+    )
+    if raw is None or raw.lower() not in ("y", "yes"):
+        return False
     ensure_vendor_package("yaml", "PyYAML", "扫描 YAML 模型配置")
+    return yaml_available()
 
 
 def ensure_rich():
@@ -335,8 +371,9 @@ def render_markdown(text):
     sys.stdout.flush()
 
 
-def load_yaml(text):
-    ensure_yaml()
+def load_yaml(text, allow_install=False):
+    if not ensure_yaml(allow_install):
+        raise ValueError("缺少 PyYAML")
     import yaml
 
     class Loader(yaml.SafeLoader):
@@ -352,18 +389,18 @@ def load_yaml(text):
         raise ValueError("YAML 格式无效") from None
 
 
-def collect_provider_models(node, providers):
+def collect_provider_configs(node, providers):
     if isinstance(node, dict):
         current = node.get("providers")
         if isinstance(current, dict):
             for name, config in current.items():
-                if isinstance(config, dict) and isinstance(config.get("models"), list):
-                    providers.setdefault(name, config["models"])
+                if isinstance(config, dict):
+                    providers.setdefault(name, config)
         for value in node.values():
-            collect_provider_models(value, providers)
+            collect_provider_configs(value, providers)
     elif isinstance(node, list):
         for value in node:
-            collect_provider_models(value, providers)
+            collect_provider_configs(value, providers)
 
 
 def find_agent_default_model(node):
@@ -384,23 +421,81 @@ def find_agent_default_model(node):
     return None
 
 
-def scan_dsh_models():
-    dsh_home = Path(os.environ.get("DSH_HOME") or (Path.home() / ".dsh"))
+DSH_DEFAULT_PROVIDER = "deepseek-official"
+DSH_DEFAULT_MODEL = "deepseek-flash"
+
+
+def dsh_home_dir():
+    return Path(os.environ.get("DSH_HOME") or (Path.home() / ".dsh"))
+
+
+def dsh_profile_dir():
+    return dsh_home_dir() / "profiles" / "headless"
+
+
+def load_dsh_config(allow_install=False):
+    dsh_home = dsh_home_dir()
     providers = {}
     profile_default = None
     for source in (
-        dsh_home / "profiles" / "headless" / "cordis.patch.yml",
-        dsh_home / "profiles" / "headless" / "cordis.yml",
+        dsh_profile_dir() / "cordis.patch.yml",
+        dsh_profile_dir() / "cordis.yml",
         dsh_home / "settings.yaml",
     ):
         if not source.is_file():
             continue
-        data = load_yaml(source.read_text(encoding="utf-8"))
-        collect_provider_models(data, providers)
+        data = load_yaml(source.read_text(encoding="utf-8"), allow_install=allow_install)
+        collect_provider_configs(data, providers)
         if profile_default is None:
             found = find_agent_default_model(data)
             if found:
                 profile_default = found
+    return providers, profile_default
+
+
+def dsh_active_model(providers, profile_default):
+    saved = load_model_selections().get("dsh") or {}
+    if saved.get("provider") and saved.get("model"):
+        return saved.get("provider"), saved.get("model")
+    if profile_default:
+        return profile_default
+    return DSH_DEFAULT_PROVIDER, DSH_DEFAULT_MODEL
+
+
+def dotenv_has_value(path, name):
+    if not path.is_file():
+        return False
+    pattern = re.compile(
+        r"^\s*(?:export\s+)?" + re.escape(name) + r"\s*=\s*(.*?)\s*$"
+    )
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        match = pattern.match(line)
+        if not match:
+            continue
+        value = match.group(1)
+        if value and value not in ('""', "''"):
+            return True
+    return False
+
+
+def credential_lookup(name, dsh_home):
+    if name in os.environ:
+        if os.environ[name] != "":
+            return "启动环境", False
+        return None, True
+    for label, path in (
+        ("当前目录 .env", Path.cwd() / ".env"),
+        ("$DSH_HOME/.env", dsh_home / ".env"),
+    ):
+        if dotenv_has_value(path, name):
+            return label, False
+    return None, False
+
+
+def scan_dsh_models():
+    providers, profile_default = load_dsh_config(allow_install=True)
     # Recent Harness profiles inherit their defaults from a stack of bundles.
     launcher = find_dsh()
     if launcher:
@@ -416,17 +511,16 @@ def scan_dsh_models():
         except (OSError, subprocess.TimeoutExpired):
             result = None
         if result and result.returncode == 0 and result.stdout.strip():
-            data = load_yaml(result.stdout)
-            collect_provider_models(data, providers)
+            data = load_yaml(result.stdout, allow_install=True)
+            collect_provider_configs(data, providers)
             profile_default = find_agent_default_model(data) or profile_default
-    saved = load_model_selections().get("dsh") or {}
-    if saved.get("provider") and saved.get("model"):
-        current = (saved.get("provider"), saved.get("model"))
-    else:
-        current = profile_default
+    current = dsh_active_model(providers, profile_default)
     choices = []
     seen = set()
-    for provider, models in providers.items():
+    for provider, config in providers.items():
+        models = config.get("models")
+        if not isinstance(models, list):
+            continue
         for entry in models:
             if not isinstance(entry, dict):
                 continue
@@ -442,13 +536,12 @@ def scan_dsh_models():
             if key == current:
                 label += "  ← 当前"
             choices.append((label, {"provider": provider, "model": model_id}))
-    if profile_default and profile_default not in seen:
-        provider, model_id = profile_default
-        marker = "  ← 当前" if profile_default == current else ""
+    if current and current not in seen:
+        provider, model_id = current
         choices.insert(
             0,
             (
-                f"{provider} / {model_id}{marker}",
+                f"{provider} / {model_id}  ← 当前",
                 {"provider": provider, "model": model_id},
             ),
         )
@@ -594,7 +687,7 @@ def scan_aider_models():
     models = []
     for path in (Path.home() / ".aider.conf.yml", Path.cwd() / ".aider.conf.yml"):
         if path.is_file():
-            data = load_yaml(path.read_text(encoding="utf-8"))
+            data = load_yaml(path.read_text(encoding="utf-8"), allow_install=True)
             if isinstance(data, dict):
                 model = data.get("model")
                 if isinstance(model, str):
@@ -619,6 +712,200 @@ def scan_models(agent):
     if agent == "aider":
         return scan_aider_models()
     return []
+
+
+def readiness_label(status):
+    return {
+        "ready": "就绪",
+        "needs_setup": "需要配置",
+        "missing": "未安装",
+        "unknown": "未验证",
+    }.get(status, status)
+
+
+def dsh_readiness_info():
+    path = find_dsh()
+    info = {
+        "agent": "dsh",
+        "status": "missing",
+        "path": path,
+        "issues": [],
+        "notes": [],
+    }
+    if not path:
+        return info
+    dsh_home = dsh_home_dir()
+    if not dsh_profile_dir().is_dir():
+        info["notes"].append("headless profile 尚未初始化；首次运行会由 DSH 自动创建")
+    if not yaml_available():
+        info["status"] = "unknown"
+        info["notes"].append("缺少 PyYAML，无法读取 DSH provider/model 配置")
+        return info
+    try:
+        providers, profile_default = load_dsh_config(allow_install=False)
+    except ValueError as error:
+        info["status"] = "needs_setup"
+        info["issues"].append(f"无法读取 DSH 配置: {error}")
+        return info
+    provider, model_id = dsh_active_model(providers, profile_default)
+    info["model"] = f"{provider} / {model_id}"
+    info["provider"] = provider
+    info["model_id"] = model_id
+    provider_config = providers.get(provider)
+    env_name = None
+    if provider_config is not None:
+        env_name = provider_config.get("apiKeyEnv")
+    elif provider == DSH_DEFAULT_PROVIDER:
+        env_name = "DEEPSEEK_API_KEY"
+    else:
+        info["issues"].append(f"未找到 provider '{provider}' 的配置")
+    if env_name:
+        info["credential_env"] = env_name
+        source, shadowed = credential_lookup(env_name, dsh_home)
+        if shadowed:
+            info["issues"].append(f"{env_name} 在启动环境中为空，会屏蔽 .env")
+        elif source:
+            info["credential_source"] = source
+            info["notes"].append(f"凭据 {env_name} 来自 {source}")
+        else:
+            info["issues"].append(
+                f"缺少 {env_name}（启动环境、当前目录 .env、{dsh_home}/.env 均未提供）"
+            )
+    elif provider_config is not None:
+        info["notes"].append(
+            "该 provider 未声明 apiKeyEnv；headless 凭据需由 DSH 配置或存储凭据补丁提供，无法离线确认"
+        )
+    mode = os.environ.get("DSH_PERMISSION_MODE") or "DSH 配置默认"
+    info["permission_mode"] = mode
+    info["notes"].append(f"权限模式: {mode}；headless 没有交互审批通道")
+    info["status"] = "needs_setup" if info["issues"] else "ready"
+    return info
+
+
+def agent_readiness(agent):
+    if agent == "dsh":
+        return dsh_readiness_info()
+    path = find_agent(agent)
+    if not path:
+        return {
+            "agent": agent,
+            "status": "missing",
+            "path": None,
+            "issues": [],
+            "notes": [],
+        }
+    return {
+        "agent": agent,
+        "status": "ready",
+        "path": path,
+        "issues": [],
+        "notes": ["凭据由 agent 自身管理，doctor 不验证登录状态"],
+    }
+
+
+def ready_agents():
+    return [name for name in AGENTS if agent_readiness(name)["status"] == "ready"]
+
+
+def configured_default():
+    env = os.environ.get("AI_AGENT")
+    if env:
+        agent = env.strip()
+        if agent not in AGENTS:
+            fail(
+                f"ai: 不认识的 agent '{agent}'（支持 {' '.join(AGENTS)}），来源: 环境变量 AI_AGENT"
+            )
+        return agent, "环境变量 AI_AGENT"
+    saved = saved_default()
+    if saved:
+        if saved not in AGENTS:
+            fail(
+                f"ai: 不认识的 agent '{saved}'（支持 {' '.join(AGENTS)}），来源: {config_file()}"
+            )
+        return saved, str(config_file())
+    return None, None
+
+
+def display_default():
+    agent, source = configured_default()
+    if agent:
+        return agent, source
+    ready = ready_agents()
+    if len(ready) == 1:
+        return ready[0], "自动检测（唯一就绪）"
+    return None, None
+
+
+def auto_select_default():
+    agent, _ = configured_default()
+    if agent:
+        info = agent_readiness(agent)
+        if info["status"] != "ready":
+            print(
+                f"当前默认 agent {agent} 状态: {readiness_label(info['status'])}；运行 ai doctor {agent} 查看。"
+            )
+        return
+    ready = ready_agents()
+    if len(ready) == 1:
+        path = config_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(ready[0] + "\n", encoding="utf-8")
+        print(f"已自动设置默认 agent: {ready[0]}（唯一就绪）")
+    elif ready:
+        print(
+            "未设置默认 agent；就绪的 agent: "
+            + "、".join(ready)
+            + "。运行 ai use <agent> 选择。"
+        )
+    else:
+        print("未设置默认 agent；未检测到就绪的 agent。运行 ai doctor 查看配置。")
+
+
+def agent_doctor(args):
+    if len(args) > 1:
+        fail("用法: ai doctor [agent]", 2)
+    if args:
+        agent = args[0]
+        if agent not in AGENTS:
+            fail(f"ai: 不支持的 agent '{agent}'（支持 {' '.join(AGENTS)}）", 2)
+        infos = [(agent, agent_readiness(agent))]
+    else:
+        configured, source = configured_default()
+        if configured:
+            print(f"当前默认 agent: {configured}（{source}）")
+        else:
+            shown, shown_source = display_default()
+            if shown:
+                print(f"当前默认 agent: {shown}（{shown_source}）")
+            else:
+                print("当前默认 agent: 未设置")
+        infos = [(name, agent_readiness(name)) for name in AGENTS]
+    for name, info in infos:
+        line = f"{name}: {readiness_label(info['status'])}"
+        if info.get("path"):
+            line += f" — {info['path']}"
+        print(line)
+        if info.get("model"):
+            print(f"  模型: {info['model']}")
+        if info.get("credential_env"):
+            if info.get("credential_source"):
+                print(
+                    f"  凭据: {info['credential_env']}（{info['credential_source']}）"
+                )
+            else:
+                print(f"  凭据: 缺少 {info['credential_env']}")
+        for issue in info.get("issues", []):
+            print(f"  问题: {issue}")
+        for note in info.get("notes", []):
+            print(f"  说明: {note}")
+    if args:
+        return 0 if infos[0][1]["status"] == "ready" else 1
+    if any(info["status"] == "ready" for _, info in infos):
+        configured, _ = configured_default()
+        if configured:
+            return 0 if agent_readiness(configured)["status"] == "ready" else 1
+        return 0
+    return 1
 
 
 def read_choice_line(prompt):
@@ -670,7 +957,7 @@ def model_menu(agent, *, list_only=False):
     try:
         choices = scan_models(agent)
     except (ValueError, OSError, AttributeError) as error:
-        print(f"ai: 无法读取 {agent} 的模型配置（{type(error).__name__}）", file=sys.stderr)
+        print(f"ai: 无法读取 {agent} 的模型配置（{error}）", file=sys.stderr)
         return 1
     selection = load_model_selections().get(agent)
     if selection:
@@ -719,19 +1006,29 @@ def interactive_select():
     if not names:
         print("未检测到已安装的 agent。安装 agent 后可用 ai use <agent> 切换。")
         return
+    infos = {name: agent_readiness(name) for name in names}
     saved = saved_default()
-    preferred = saved or "dsh"
-    current = preferred if preferred in names else names[0]
+    ready = [name for name in names if infos[name]["status"] == "ready"]
+    env_agent = os.environ.get("AI_AGENT")
+    if saved in names:
+        preferred = saved
+    elif env_agent in names:
+        preferred = env_agent
+    elif len(ready) == 1:
+        preferred = ready[0]
+    else:
+        preferred = names[0]
     print("\n已安装的 agent")
     for index, name in enumerate(names, 1):
-        marker = "  ← 回车选择" if name == current else ""
-        print(f"  {index}. {name}{marker}")
+        marker = "  ← 回车选择" if name == preferred else ""
+        status = readiness_label(infos[name]["status"])
+        print(f"  {index}. {name}（{status}）{marker}")
     while True:
         raw = read_choice_line("选择默认 agent 编号（可直接回车）: ")
         if raw is None:
             return
         if raw == "":
-            chosen = current
+            chosen = preferred
             break
         if raw.isdigit() and 1 <= int(raw) <= len(names):
             chosen = names[int(raw) - 1]
@@ -739,6 +1036,13 @@ def interactive_select():
         print("请输入有效编号，或直接回车。")
     if chosen != saved:
         agent_use([chosen])
+    info = infos[chosen]
+    if info["status"] != "ready":
+        print(f"{chosen} 当前状态: {readiness_label(info['status'])}")
+        for issue in info["issues"]:
+            print(f"  问题: {issue}")
+        for note in info["notes"]:
+            print(f"  说明: {note}")
     model_menu(chosen)
 
 
@@ -1399,7 +1703,10 @@ def install_cli(args):
     print("已安装 ai:")
     for item in touched:
         print("  " + item)
-    interactive_select()
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        interactive_select()
+    else:
+        auto_select_default()
     print("新开终端或重新加载对应 shell 配置后生效。")
     return 0
 
@@ -1466,6 +1773,8 @@ def main():
         return 0
     if args and args[0] == "install":
         return install_cli(args[1:])
+    if args and args[0] == "doctor":
+        return agent_doctor(args[1:])
     if args and args[0] == "use":
         return agent_use(args[1:])
     if args and args[0] == "model":
