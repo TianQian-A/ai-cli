@@ -19,7 +19,8 @@
 ## 依赖
 
 - Python 3.11 及以上
-- zsh，或 Bash 4 及以上，或支持 `CommandNotFoundAction` 的 PowerShell
+- Windows 可用 CMD 或 PowerShell。直接输入自然语言需要支持 `CommandNotFoundAction` 的 PowerShell
+- macOS / Linux 可用 zsh 或 Bash 4 及以上
 - 对应的 agent CLI
 - 扫描 DSH 的 YAML 配置时需要 PyYAML；缺失时安装过程会自动安装到 `~/.local/share/ai/vendor`
 
@@ -61,10 +62,13 @@ cd ai-cli
 python3 ai_cli.py install
 ```
 
+Windows 从源码安装时，在仓库根目录执行 `py -3 ai_cli.py install`，或从任意目录执行 `py -3 "C:\路径\ai-cli\ai_cli.py" install`。
+
 安装会写入：
 
 - `~/.local/bin/ai_cli.py`：核心脚本
 - `~/.local/bin/ai`：Unix 命令入口
+- `%USERPROFILE%\.local\bin\ai.cmd`：Windows CMD 命令入口
 - `~/.config/ai/ai.zsh`：zsh 入口
 - `~/.config/ai/ai.bash`：Bash 4+ 入口
 - `~/.config/ai/ai.ps1`：PowerShell 入口
@@ -74,13 +78,17 @@ python3 ai_cli.py install
 
 安装完成后，在终端重新加载 shell 配置或新开终端。安装过程如果是交互式终端，会扫描模型配置并提示选择默认 agent 与模型；直接回车保持当前设置，输入 `0` 清除已保存的模型选择。
 
+在 CMD 中使用 `ai "任务"` 或 `ai use`。若 `%USERPROFILE%\.local\bin` 尚未加入用户 `PATH`，请添加该目录后重新打开终端。
+
 ## 使用
 
 ```sh
-ai "帮我看看当前目录有哪些文件"
+ai 帮我看看当前目录有哪些文件
 ai codex "运行测试并总结失败原因"
 ai -a claude "解释这个仓库的目录结构"
 ```
+
+普通任务文字可以不加引号，`ai` 会将空格分开的文字合并成一条提示词。传递 agent 选项时，建议用引号包住任务文字。包含 `&`、`|` 等 shell 特殊字符时，也应按当前 shell 的规则引用。
 
 切换默认 agent：
 
