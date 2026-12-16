@@ -150,12 +150,12 @@ def build_command(agent, args):
 def usage():
     print(
         """用法:
-  ai "任务"              使用默认 agent
+  ai 任务                使用默认 agent，普通任务文字可不加引号
   ai <agent> "任务"      指定 agent: dsh codex opencode claude gemini aider
   ai -a <agent> "任务"   同上，显式指定
   ai use [agent]         切换默认 agent；不带参数查看当前默认
   ai --list              列出支持的 agent 与安装情况
-  ai install             安装当前脚本并配置 zsh/bash/PowerShell 入口
+  ai install             安装当前脚本并配置 zsh/bash/PowerShell/CMD 入口
                          交互运行时会扫描模型配置并提示选择默认 agent 和模型
 环境变量 AI_AGENT 可临时覆盖默认 agent，AI_AGENT_ARGS 可附加自然语言入口传给当前 agent 的选项，
 DSH_BIN 可指定 dsh 启动器路径。""",
@@ -1230,7 +1230,21 @@ def install_cli(args):
     config_root.mkdir(parents=True, exist_ok=True)
     touched = [str(target)]
 
-    if os.name != "nt":
+    if os.name == "nt":
+        shim = bin_dir / "ai.cmd"
+        python = sys.executable.replace("%", "%%")
+        shim.write_text(
+            "@echo off\n"
+            "setlocal DisableDelayedExpansion\n"
+            f'"{python}" "%~dp0ai_cli.py" %*\n'
+            "exit /b %errorlevel%\n",
+            encoding="utf-8",
+        )
+        touched.append(str(shim))
+        path_entries = os.get_exec_path()
+        if not any(Path(entry.strip('"')).resolve() == bin_dir.resolve() for entry in path_entries):
+            print(f"要在 CMD 中直接使用 ai，请将 {bin_dir} 加入用户 PATH。")
+    else:
         shim = bin_dir / "ai"
         shim.write_text(
             "#!/bin/sh\n"
@@ -1301,6 +1315,8 @@ def main():
     if not rest and sys.stdin.isatty():
         usage()
         return 1
+    if len(rest) > 1 and all(not arg.startswith("-") for arg in rest):
+        rest = [" ".join(rest)]
     command = build_command(agent, rest)
     return subprocess.run(command).returncode
 
