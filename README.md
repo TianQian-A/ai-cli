@@ -1,0 +1,106 @@
+# ai-cli
+
+在终端里直接用自然语言调用本机已安装的 AI coding agent。
+
+## 功能
+
+- 统一入口 `ai`：使用默认 agent，也可以临时指定任意已安装的 agent。
+- 持久化切换默认 agent，并可按 agent 保存模型选择。
+- 在 zsh、Bash 4+ 和 PowerShell 中直接输入自然语言，自动交给默认 agent。
+- 结构化事件流支持三行滚动思考预览、工具调用状态和会话续接：`dsh`、`codex`、`opencode`、`claude`、`gemini`；`aider` 使用原生输出。
+- `install` 交互式扫描本机模型配置，提示选择默认 agent 和模型。
+
+## 支持的 agent
+
+`dsh`、`codex`、`opencode`、`claude`、`gemini`、`aider`
+
+脚本会自动查找对应的可执行文件。`dsh` 找不到时可通过 `DSH_BIN` 指定 DeepSeek Harness 的 `dsh` 启动器路径。
+
+## 依赖
+
+- Python 3.11 及以上
+- zsh，或 Bash 4 及以上，或支持 `CommandNotFoundAction` 的 PowerShell
+- 对应的 agent CLI
+- 扫描 DSH 的 YAML 配置时需要 PyYAML；缺失时安装过程会自动安装到 `~/.local/share/ai/vendor`
+
+## 安装
+
+```sh
+git clone https://github.com/TianQian-A/ai-cli.git
+cd ai-cli
+python3 ai_cli.py install
+```
+
+Windows PowerShell：
+
+```powershell
+py -3 ai_cli.py install
+```
+
+安装会写入：
+
+- `~/.local/bin/ai_cli.py`：核心脚本
+- `~/.local/bin/ai`：Unix 命令入口
+- `~/.config/ai/ai.zsh`：zsh 入口
+- `~/.config/ai/ai.bash`：Bash 4+ 入口
+- `~/.config/ai/ai.ps1`：PowerShell 入口
+- 在 `~/.zshrc`、`~/.bashrc` 或 `$PROFILE.CurrentUserAllHosts` 中追加带标记的加载片段
+
+重复执行 `install` 会更新文件，不会重复追加配置片段。
+
+安装完成后，在终端重新加载 shell 配置或新开终端。安装过程如果是交互式终端，会扫描模型配置并提示选择默认 agent 与模型；直接回车保持当前设置，输入 `0` 清除已保存的模型选择。
+
+## 使用
+
+```sh
+ai "帮我看看当前目录有哪些文件"
+ai codex "运行测试并总结失败原因"
+ai -a claude "解释这个仓库的目录结构"
+```
+
+切换默认 agent：
+
+```sh
+ai use codex
+ai use dsh
+ai use          # 查看当前默认 agent 和模型
+ai --list       # 查看 agent 安装状态
+```
+
+优先级从高到低：命令行显式指定、环境变量 `AI_AGENT`、保存的默认值、`dsh`。
+
+额外参数可以用 `AI_AGENT_ARGS` 传给自然语言入口，例如：
+
+```sh
+export AI_AGENT_ARGS='-m auto/gpt-6.3-astra'
+```
+
+DSH 的可执行文件路径可以用 `DSH_BIN` 指定：
+
+```sh
+export DSH_BIN=/path/to/dsh
+```
+
+## 模型配置
+
+默认配置保存在 `~/.config/ai/`：
+
+- `agent`：当前默认 agent
+- `models.json`：各 agent 的模型选择
+- `dsh-model.patch.yml`：DSH 默认模型的 `--patch` 覆盖文件
+
+扫描来源：
+
+- `dsh`：`~/.dsh/profiles/headless/cordis.patch.yml`、`~/.dsh/settings.yaml`
+- `codex`：`~/.codex/config.toml` 及 `model_catalog_json`
+- `opencode`：`~/.config/opencode/opencode.json`、`opencode.jsonc`
+- `claude`：`~/.claude/settings*.json` 中的已配置模型
+- `gemini`：`~/.gemini/settings.json` 中的已配置模型
+- `aider`：`.aider.conf.yml` 中的已配置模型
+
+## 说明
+
+- 自然语言入口在 shell 找不到对应命令时触发。已经存在的命令仍然由 shell 执行，拼错命令也可能被当作自然语言请求发送给 AI。
+- Bash 入口需要 Bash 4 及以上；macOS 自带的 Bash 3.2 会被安装器跳过。
+- PowerShell 入口通过 `$PROFILE.CurrentUserAllHosts` 加载；如果当前 PowerShell 不支持 `CommandNotFoundAction`，仍可使用 `ai` 命令，但不会拦截自然语言输入。
+- 三行滚动预览使用各 agent 的 JSON 事件流；没有对应事件流的输出按 agent 原生格式显示。
