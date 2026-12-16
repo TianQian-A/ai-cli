@@ -8,17 +8,22 @@ $tmp = Join-Path $cacheDir ("install-" + [guid]::NewGuid().ToString('N') + ".py"
 try {
     Invoke-WebRequest -Uri "$base/ai_cli.py" -OutFile $tmp -UseBasicParsing
 
+    $pythonCmd = $null
+    $pythonArgs = @()
     if (Get-Command py -ErrorAction SilentlyContinue) {
-        & py -3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'
-        if ($LASTEXITCODE -ne 0) { throw 'install-ai-cli: 需要 Python 3.11+' }
-        & py -3 $tmp install
+        $pythonCmd = 'py'
+        $pythonArgs = @('-3')
+    } elseif (Get-Command python3 -ErrorAction SilentlyContinue) {
+        $pythonCmd = (Get-Command python3).Source
+    } elseif (Get-Command python -ErrorAction SilentlyContinue) {
+        $pythonCmd = (Get-Command python).Source
     } else {
-        $python = Get-Command python -ErrorAction SilentlyContinue
-        if (-not $python) { throw 'install-ai-cli: 需要 Python 3.11+' }
-        & $python.Source -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'
-        if ($LASTEXITCODE -ne 0) { throw 'install-ai-cli: 需要 Python 3.11+' }
-        & $python.Source $tmp install
+        throw 'install-ai-cli: 需要 Python 3.11+'
     }
+
+    & $pythonCmd @pythonArgs -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'
+    if ($LASTEXITCODE -ne 0) { throw 'install-ai-cli: 需要 Python 3.11+' }
+    & $pythonCmd @pythonArgs $tmp install
 } finally {
     Remove-Item -Force -ErrorAction SilentlyContinue $tmp
 }
