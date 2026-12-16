@@ -22,6 +22,7 @@
 - Windows 可用 CMD 或 PowerShell。直接输入自然语言需要支持 `CommandNotFoundAction` 的 PowerShell
 - macOS / Linux 可用 zsh 或 Bash 4 及以上
 - 对应的 agent CLI
+- Markdown 渲染使用 `rich`；缺失时安装过程会自动安装到 `~/.local/share/ai/vendor`
 - 扫描 DSH 的 YAML 配置时需要 PyYAML；缺失时安装过程会自动安装到 `~/.local/share/ai/vendor`
 
 ## 安装
@@ -125,6 +126,10 @@ DSH 的可执行文件路径可以用 `DSH_BIN` 指定：
 ```sh
 export DSH_BIN=/path/to/dsh
 ```
+
+## 输出格式化
+
+终端中最终答案会按 Markdown 渲染，支持标题、列表、代码块、表格和行内样式。管道或重定向时保留原始文本；`--json`、`--output-format`、`--format` 等结构化输出参数保持原样。直接 `ai` 命令和自然语言入口都会渲染，`aider` 维持其原生输出。
 
 ## 模型配置
 

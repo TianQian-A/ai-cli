@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 import subprocess
 import sys
@@ -68,6 +70,21 @@ class SmokeTest(unittest.TestCase):
         self.assertEqual(ai_cli.normalize_rest(["你好", "世界"]), ["你好 世界"])
         self.assertEqual(ai_cli.normalize_rest(["--json", "你好"]), ["--json", "你好"])
         self.assertEqual(ai_cli.normalize_rest(["你好"]), ["你好"])
+
+    def test_raw_output_flags(self):
+        self.assertTrue(ai_cli.has_raw_output_flag(["--json"]))
+        self.assertTrue(ai_cli.has_raw_output_flag(["--output-format", "json"]))
+        self.assertTrue(ai_cli.has_raw_output_flag(["--format=json"]))
+        self.assertFalse(ai_cli.has_raw_output_flag(["你好"]))
+
+    def test_render_markdown(self):
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            ai_cli.render_markdown("# 标题\n\n**加粗**")
+        rendered = buffer.getvalue()
+        self.assertIn("标题", rendered)
+        self.assertIn("加粗", rendered)
+        self.assertNotIn("**", rendered)
 
     def test_install_sh(self):
         if os.name == "nt":

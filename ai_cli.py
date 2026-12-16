@@ -294,21 +294,45 @@ def dsh_model_args():
     return ["--patch", str(config_dir() / "dsh-model.patch.yml")]
 
 
-def ensure_yaml():
-    if importlib.util.find_spec("yaml") is not None:
+def ensure_vendor_package(module_name, distribution, purpose, fail_on_error=False):
+    if importlib.util.find_spec(module_name) is not None:
         return
     VENDOR_DIR.mkdir(parents=True, exist_ok=True)
-    print(f"正在准备 PyYAML：{VENDOR_DIR}", flush=True)
+    print(f"正在准备 {distribution}：{VENDOR_DIR}", flush=True)
     result = subprocess.run(
-        [sys.executable, "-m", "pip", "install", "--target", str(VENDOR_DIR), "PyYAML"]
+        [sys.executable, "-m", "pip", "install", "--target", str(VENDOR_DIR), distribution]
     )
     if result.returncode != 0:
-        raise ValueError("安装 PyYAML 失败")
+        message = f"安装 {distribution} 失败"
+        if fail_on_error:
+            fail(f"ai: {message}，无法{purpose}")
+        raise ValueError(message)
     if str(VENDOR_DIR) not in sys.path:
         sys.path.insert(0, str(VENDOR_DIR))
     importlib.invalidate_caches()
-    if importlib.util.find_spec("yaml") is None:
-        raise ValueError("安装 PyYAML 后仍无法导入")
+    if importlib.util.find_spec(module_name) is None:
+        message = f"安装 {distribution} 后仍无法导入"
+        if fail_on_error:
+            fail(f"ai: {message}，无法{purpose}")
+        raise ValueError(message)
+
+
+def ensure_yaml():
+    ensure_vendor_package("yaml", "PyYAML", "扫描 YAML 模型配置")
+
+
+def ensure_rich():
+    ensure_vendor_package("rich", "rich", "渲染 Markdown", fail_on_error=True)
+
+
+def render_markdown(text):
+    ensure_rich()
+    from rich.console import Console
+    from rich.markdown import Markdown
+
+    enable_ansi()
+    Console(file=sys.stdout, force_terminal=True).print(Markdown(text))
+    sys.stdout.flush()
 
 
 def load_yaml(text):
@@ -828,14 +852,22 @@ class Rolling:
             sys.stdout.flush()
             self.drawn = False
         if text:
-            stream = sys.stderr if (error and not self.tty) else sys.stdout
-            if error and self.tty:
-                stream.write("\033[31m" + text + "\033[0m")
+            if error:
+                stream = sys.stderr if not self.tty else sys.stdout
+                if self.tty:
+                    stream.write("\033[31m" + text + "\033[0m")
+                else:
+                    stream.write(text)
+                if not text.endswith("\n"):
+                    stream.write("\n")
+                stream.flush()
+            elif self.tty:
+                render_markdown(text)
             else:
-                stream.write(text)
-            if not text.endswith("\n"):
-                stream.write("\n")
-            stream.flush()
+                sys.stdout.write(text)
+                if not text.endswith("\n"):
+                    sys.stdout.write("\n")
+                sys.stdout.flush()
 
 
 def agent_extra_args():
@@ -1309,6 +1341,7 @@ def bash_supports_hook():
 def install_cli(args):
     if args:
         fail("ai: install 不接受参数", 2)
+    ensure_rich()
     home = Path.home()
     bin_dir = home / ".local" / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -1377,6 +1410,47 @@ def normalize_rest(rest):
     return list(rest)
 
 
+def has_raw_output_flag(args):
+    for arg in args:
+        if arg in (
+            "-h",
+            "--help",
+            "-V",
+            "--version",
+            "--json",
+            "--output-format",
+            "--format",
+            "-o",
+        ):
+            return True
+        if arg.startswith("--output-format=") or arg.startswith("--format="):
+            return True
+    return False
+
+
+def should_render_oneshot(agent, rest):
+    if not sys.stdout.isatty() or agent == "aider":
+        return False
+    return not has_raw_output_flag(rest)
+
+
+def run_oneshot(agent, command, rest):
+    if not should_render_oneshot(agent, rest):
+        return subprocess.run(command).returncode
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    output = process.stdout.read()
+    returncode = process.wait()
+    if output:
+        render_markdown(output)
+    return returncode
+
+
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -1416,7 +1490,7 @@ def main():
         return 1
     rest = normalize_rest(rest)
     command = build_command(agent, rest)
-    return subprocess.run(command).returncode
+    return run_oneshot(agent, command, rest)
 
 
 if __name__ == "__main__":
