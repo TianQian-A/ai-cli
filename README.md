@@ -25,16 +25,26 @@
 
 ## 安装
 
+不需要 clone，直接下载 release 中的脚本：
+
 ```sh
-git clone https://github.com/TianQian-A/ai-cli.git
-cd ai-cli
+curl -L -o ai_cli.py https://github.com/TianQian-A/ai-cli/releases/latest/download/ai_cli.py
 python3 ai_cli.py install
 ```
 
 Windows PowerShell：
 
 ```powershell
+Invoke-WebRequest -Uri https://github.com/TianQian-A/ai-cli/releases/latest/download/ai_cli.py -OutFile ai_cli.py
 py -3 ai_cli.py install
+```
+
+从源码安装：
+
+```sh
+git clone https://github.com/TianQian-A/ai-cli.git
+cd ai-cli
+python3 ai_cli.py install
 ```
 
 安装会写入：
