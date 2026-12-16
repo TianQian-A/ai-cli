@@ -37,6 +37,8 @@ class SmokeTest(unittest.TestCase):
             [sys.executable, str(CLI), *args],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=self.env,
             stdin=subprocess.DEVNULL,
         )
@@ -89,6 +91,8 @@ class SmokeTest(unittest.TestCase):
             ["sh", str(ROOT / "install.sh")],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=env,
             stdin=subprocess.DEVNULL,
         )
