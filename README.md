@@ -25,7 +25,21 @@
 
 ## 安装
 
-不需要 clone，直接下载 release 中的脚本：
+macOS / Linux 一行安装：
+
+```sh
+curl -Ls https://github.com/TianQian-A/ai-cli/releases/latest/download/install.sh | sh
+```
+
+Windows PowerShell 一行安装：
+
+```powershell
+irm https://github.com/TianQian-A/ai-cli/releases/latest/download/install.ps1 | iex
+```
+
+安装脚本会从最新 release 下载 `ai_cli.py` 并执行安装；交互式终端中会继续扫描模型配置并提示选择。
+
+手动下载单文件脚本：
 
 ```sh
 curl -L -o ai_cli.py https://github.com/TianQian-A/ai-cli/releases/latest/download/ai_cli.py
