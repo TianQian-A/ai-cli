@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -154,6 +155,9 @@ def usage():
   ai <agent> "任务"      指定 agent: dsh codex opencode claude gemini aider
   ai -a <agent> "任务"   同上，显式指定
   ai use [agent]         切换默认 agent；不带参数查看当前默认
+  ai model [agent]       从已配置的模型中选择；默认使用当前 agent
+  ai model [agent] --list   查看已配置的模型
+  ai model [agent] --reset  清除 ai 保存的模型，恢复使用 agent 自身配置
   ai --list              列出支持的 agent 与安装情况
   ai install             安装当前脚本并配置 zsh/bash/PowerShell/CMD 入口
                          交互运行时会扫描模型配置并提示选择默认 agent 和模型
@@ -186,8 +190,7 @@ def agent_use(args):
         if saved and saved != agent:
             print(f"已保存的默认 agent: {saved}（被 {source} 覆盖）")
         selection = load_model_selections().get(agent)
-        if selection:
-            print(f"当前模型: {format_model_selection(selection)}")
+        print(f"当前模型: {format_model_selection(selection) or '使用 agent 自身配置'}")
         return 0
     if len(args) != 1:
         usage()
@@ -200,8 +203,7 @@ def agent_use(args):
     path.write_text(agent + "\n", encoding="utf-8")
     print(f"默认 agent 已切换为: {agent}（写入 {path}）")
     selection = load_model_selections().get(agent)
-    if selection:
-        print(f"当前模型: {format_model_selection(selection)}")
+    print(f"当前模型: {format_model_selection(selection) or '使用 agent 自身配置'}")
     if not find_agent(agent):
         print(f"提示: 未检测到 {agent} 可执行文件", file=sys.stderr)
     env = os.environ.get("AI_AGENT")
@@ -301,12 +303,12 @@ def ensure_yaml():
         [sys.executable, "-m", "pip", "install", "--target", str(VENDOR_DIR), "PyYAML"]
     )
     if result.returncode != 0:
-        fail("ai: 安装 PyYAML 失败，无法扫描 YAML 模型配置")
+        raise ValueError("安装 PyYAML 失败")
     if str(VENDOR_DIR) not in sys.path:
         sys.path.insert(0, str(VENDOR_DIR))
     importlib.invalidate_caches()
     if importlib.util.find_spec("yaml") is None:
-        fail("ai: 安装 PyYAML 后仍无法导入")
+        raise ValueError("安装 PyYAML 后仍无法导入")
 
 
 def load_yaml(text):
@@ -320,7 +322,10 @@ def load_yaml(text):
         "tag:yaml.org,2002:js",
         lambda loader, suffix, node: loader.construct_scalar(node),
     )
-    return yaml.load(text, Loader=Loader)
+    try:
+        return yaml.load(text, Loader=Loader)
+    except yaml.YAMLError:
+        raise ValueError("YAML 格式无效") from None
 
 
 def collect_provider_models(node, providers):
@@ -361,6 +366,7 @@ def scan_dsh_models():
     profile_default = None
     for source in (
         dsh_home / "profiles" / "headless" / "cordis.patch.yml",
+        dsh_home / "profiles" / "headless" / "cordis.yml",
         dsh_home / "settings.yaml",
     ):
         if not source.is_file():
@@ -371,6 +377,24 @@ def scan_dsh_models():
             found = find_agent_default_model(data)
             if found:
                 profile_default = found
+    # Recent Harness profiles inherit their defaults from a stack of bundles.
+    launcher = find_dsh()
+    if launcher:
+        try:
+            result = subprocess.run(
+                [launcher, "headless", "--dump-config"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            result = None
+        if result and result.returncode == 0 and result.stdout.strip():
+            data = load_yaml(result.stdout)
+            collect_provider_models(data, providers)
+            profile_default = find_agent_default_model(data) or profile_default
     saved = load_model_selections().get("dsh") or {}
     if saved.get("provider") and saved.get("model"):
         current = (saved.get("provider"), saved.get("model"))
@@ -394,16 +418,16 @@ def scan_dsh_models():
             if key == current:
                 label += "  ← 当前"
             choices.append((label, {"provider": provider, "model": model_id}))
-    if current and current not in seen:
-        provider, model_id = current
-        if provider and model_id:
-            choices.insert(
-                0,
-                (
-                    f"{provider} / {model_id}  ← 当前",
-                    {"provider": provider, "model": model_id},
-                ),
-            )
+    if profile_default and profile_default not in seen:
+        provider, model_id = profile_default
+        marker = "  ← 当前" if profile_default == current else ""
+        choices.insert(
+            0,
+            (
+                f"{provider} / {model_id}{marker}",
+                {"provider": provider, "model": model_id},
+            ),
+        )
     return choices
 
 
@@ -450,13 +474,30 @@ def scan_codex_models():
     return choices
 
 
+def load_jsonc(text):
+    # Match strings first so comment markers and commas inside them are preserved.
+    strings = r'"(?:\\.|[^"\\])*"'
+    without_comments = re.sub(
+        strings + r"|//[^\r\n]*|/\*[\s\S]*?\*/",
+        lambda token: token[0] if token[0].startswith('"') else " ",
+        text,
+    )
+    without_trailing_commas = re.sub(
+        strings + r"|,(?=\s*[}\]])",
+        lambda token: token[0] if token[0].startswith('"') else "",
+        without_comments,
+    )
+    return json.loads(without_trailing_commas)
+
+
 def scan_opencode_models():
     config_root = Path(os.environ.get("OPENCODE_CONFIG_DIR") or (Path.home() / ".config" / "opencode"))
     models = []
     for path in (config_root / "opencode.json", config_root / "opencode.jsonc"):
         if not path.is_file():
             continue
-        data = json.loads(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8-sig")
+        data = load_jsonc(text) if path.suffix == ".jsonc" else json.loads(text)
         model = data.get("model")
         if isinstance(model, str):
             models.append(model)
@@ -567,6 +608,12 @@ def read_choice_line(prompt):
 KEEP = object()
 
 
+def list_model_choices(agent, choices):
+    print(f"\n{agent} 模型配置（{len(choices)} 个）")
+    for index, (label, _) in enumerate(choices, 1):
+        print(f"  {index}. {label}")
+
+
 def choose_model(agent, choices):
     if len(choices) > 50:
         raw = read_choice_line(f"{agent} 可用模型 {len(choices)} 个，输入过滤关键词（回车显示全部）: ")
@@ -582,9 +629,7 @@ def choose_model(agent, choices):
             if not choices:
                 print("没有匹配的模型。")
                 return KEEP
-    print(f"\n{agent} 模型配置（{len(choices)} 个）:")
-    for index, (label, value) in enumerate(choices, 1):
-        print(f"  {index}. {label}")
+    list_model_choices(agent, choices)
     print("  0. 清除已保存的模型选择，使用 agent 当前配置")
     while True:
         raw = read_choice_line("选择模型编号（回车保持不变）: ")
@@ -597,44 +642,80 @@ def choose_model(agent, choices):
         print("请输入有效编号，或直接回车。")
 
 
+def model_menu(agent, *, list_only=False):
+    try:
+        choices = scan_models(agent)
+    except (ValueError, OSError, AttributeError) as error:
+        print(f"ai: 无法读取 {agent} 的模型配置（{type(error).__name__}）", file=sys.stderr)
+        return 1
+    selection = load_model_selections().get(agent)
+    if selection:
+        print(f"已保存的 {agent} 模型: {format_model_selection(selection)}")
+    if not choices:
+        print(f"未扫描到 {agent} 的模型配置。可用 ai model {agent} --reset 恢复 agent 自身配置。")
+        return 0
+    if list_only:
+        list_model_choices(agent, choices)
+        return 0
+    choice = choose_model(agent, choices)
+    if choice is not KEEP:
+        apply_model_selection(agent, choice)
+    return 0
+
+
+def apply_model_selection(agent, choice):
+    save_model_selection(agent, choice)
+    if choice:
+        print(f"已设置 {agent} 模型: {format_model_selection(choice)}")
+    else:
+        print(f"已恢复 {agent} 自身的模型配置")
+
+
+def agent_model(args):
+    positionals = [arg for arg in args if not arg.startswith("-")]
+    options = [arg for arg in args if arg.startswith("-")]
+    if len(positionals) > 1 or options not in ([], ["--list"], ["--reset"]):
+        fail("用法: ai model [agent] [--list | --reset]", 2)
+    agent = positionals[0] if positionals else default_agent()[0]
+    if agent not in AGENTS:
+        fail(f"ai: 不支持的 agent '{agent}'（支持 {' '.join(AGENTS)}）", 2)
+    if options == ["--reset"]:
+        apply_model_selection(agent, None)
+        return 0
+    if not find_agent(agent):
+        fail(f"ai: 未检测到 {agent} 可执行文件")
+    list_only = bool(options) or not (sys.stdin.isatty() and sys.stdout.isatty())
+    return model_menu(agent, list_only=list_only)
+
+
 def interactive_select():
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         return
-    current, source = default_agent()
-    installed = [name for name in AGENTS if find_agent(name)]
-    names = list(installed)
-    if current not in names:
-        names.insert(0, current)
+    names = [name for name in AGENTS if find_agent(name)]
     if not names:
+        print("未检测到已安装的 agent。安装 agent 后可用 ai use <agent> 切换。")
         return
-    print("\n扫描到以下 agent:")
+    saved = saved_default()
+    preferred = saved or "dsh"
+    current = preferred if preferred in names else names[0]
+    print("\n已安装的 agent")
     for index, name in enumerate(names, 1):
-        status = "已安装" if find_agent(name) else "未安装"
-        marker = "  ← 当前" if name == current else ""
-        print(f"  {index}. {name}（{status}）{marker}")
+        marker = "  ← 回车选择" if name == current else ""
+        print(f"  {index}. {name}{marker}")
     while True:
-        raw = read_choice_line("选择默认 agent 编号（回车保持当前）: ")
-        if raw is None or raw == "":
+        raw = read_choice_line("选择默认 agent 编号（可直接回车）: ")
+        if raw is None:
+            return
+        if raw == "":
             chosen = current
             break
         if raw.isdigit() and 1 <= int(raw) <= len(names):
             chosen = names[int(raw) - 1]
             break
         print("请输入有效编号，或直接回车。")
-    if chosen != current:
+    if chosen != saved:
         agent_use([chosen])
-    choices = scan_models(chosen)
-    if not choices:
-        print(f"未扫描到 {chosen} 的模型配置，保留当前模型设置。")
-        return
-    choice = choose_model(chosen, choices)
-    if choice is KEEP:
-        return
-    save_model_selection(chosen, choice)
-    if choice:
-        print(f"已设置 {chosen} 模型: {format_model_selection(choice)}")
-    else:
-        print(f"已清除 {chosen} 的模型选择")
+    model_menu(chosen)
 
 
 def width_of(ch):
@@ -1055,12 +1136,17 @@ def chat_main(args):
     if not prompt:
         fail("ai: 没有收到自然语言请求", 2)
     agent, _ = default_agent()
+    model_selection = load_model_selections().get(agent)
     key = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in session_key) or "default"
     state_file = cache_dir() / f"chat-{key}.json"
     session_id = None
     if state_file.is_file():
         state = json.loads(state_file.read_text(encoding="utf-8"))
-        if state.get("agent") == agent and state.get("cwd") == os.getcwd():
+        if (
+            state.get("agent") == agent
+            and state.get("cwd") == os.getcwd()
+            and state.get("model") == model_selection
+        ):
             session_id = state.get("session_id")
     if agent == "aider":
         returncode, new_session = chat_aider(prompt)
@@ -1082,7 +1168,12 @@ def chat_main(args):
         state_file.parent.mkdir(parents=True, exist_ok=True)
         state_file.write_text(
             json.dumps(
-                {"agent": agent, "cwd": os.getcwd(), "session_id": new_session},
+                {
+                    "agent": agent,
+                    "cwd": os.getcwd(),
+                    "model": model_selection,
+                    "session_id": new_session,
+                },
                 ensure_ascii=False,
             )
             + "\n",
@@ -1303,6 +1394,8 @@ def main():
         return install_cli(args[1:])
     if args and args[0] == "use":
         return agent_use(args[1:])
+    if args and args[0] == "model":
+        return agent_model(args[1:])
     agent = ""
     rest = args
     if args and args[0] in ("-a", "--agent", "--via"):

@@ -76,7 +76,9 @@ Windows 从源码安装时，在仓库根目录执行 `py -3 ai_cli.py install`�
 
 重复执行 `install` 会更新文件，不会重复追加配置片段。
 
-安装完成后，在终端重新加载 shell 配置或新开终端。安装过程如果是交互式终端，会扫描模型配置并提示选择默认 agent 与模型；直接回车保持当前设置，输入 `0` 清除已保存的模型选择。
+交互式安装先列出已安装的 agent，再扫描所选 agent 的模型配置。选择模型编号后，`ai` 会保存该 agent 的模型。直接回车保留已有的模型设置，输入 `0` 恢复使用 agent 自身的模型配置。非交互安装会跳过选择菜单。
+
+安装完成后，在终端重新加载 shell 配置或新开终端。
 
 在 CMD 中使用 `ai "任务"` 或 `ai use`。若 `%USERPROFILE%\.local\bin` 尚未加入用户 `PATH`，请添加该目录后重新打开终端。
 
@@ -101,6 +103,17 @@ ai --list       # 查看 agent 安装状态
 
 优先级从高到低：命令行显式指定、环境变量 `AI_AGENT`、保存的默认值、`dsh`。
 
+各 agent 的模型选择独立保存。切回某个 agent 时，`ai` 会自动使用之前为它保存的模型。
+
+```sh
+ai model                  # 为当前 agent 选择模型
+ai model opencode         # 为指定 agent 选择模型，默认 agent 保持原样
+ai model opencode --list  # 查看从配置中扫描到的模型
+ai model opencode --reset # 恢复使用 OpenCode 自身的模型配置
+```
+
+`ai model` 在交互式终端中按编号选择，在非交互环境中列出模型。更换模型后，shell 的自然语言入口会为新模型开启新会话。
+
 额外参数可以用 `AI_AGENT_ARGS` 传给自然语言入口，例如：
 
 ```sh
@@ -115,7 +128,7 @@ export DSH_BIN=/path/to/dsh
 
 ## 模型配置
 
-默认配置保存在 `~/.config/ai/`：
+默认配置保存在 `~/.config/ai/`，Windows 使用 `%APPDATA%\ai\`。可以通过 `AI_CONFIG_DIR` 指定目录。
 
 - `agent`：当前默认 agent
 - `models.json`：各 agent 的模型选择
@@ -123,7 +136,7 @@ export DSH_BIN=/path/to/dsh
 
 扫描来源：
 
-- `dsh`：`~/.dsh/profiles/headless/cordis.patch.yml`、`~/.dsh/settings.yaml`
+- `dsh`：headless profile 的合成配置及 `~/.dsh/profiles/headless/cordis*.yml`、`~/.dsh/settings.yaml`
 - `codex`：`~/.codex/config.toml` 及 `model_catalog_json`
 - `opencode`：`~/.config/opencode/opencode.json`、`opencode.jsonc`
 - `claude`：`~/.claude/settings*.json` 中的已配置模型
