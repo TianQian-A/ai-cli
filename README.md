@@ -130,6 +130,16 @@ export DSH_BIN=/path/to/dsh
 - `gemini`：`~/.gemini/settings.json` 中的已配置模型
 - `aider`：`.aider.conf.yml` 中的已配置模型
 
+## 流水线
+
+- `.github/workflows/ci.yml`：在 `main` 推送和 Pull Request 上运行，覆盖 Ubuntu、macOS、Windows 与 Python 3.11、3.13。
+- `.github/workflows/release.yml`：推送 `vX.Y.Z` 标签或通过 Actions 手动触发，运行测试后创建 GitHub Release，并上传 `ai_cli.py`、`install.sh`、`install.ps1`、`SHA256SUMS`。手动触发时填写版本号，例如 `v0.2.1`。
+
+```sh
+git tag v0.2.1
+git push origin v0.2.1
+```
+
 ## 说明
 
 - 自然语言入口在 shell 找不到对应命令时触发。已经存在的命令仍然由 shell 执行，拼错命令也可能被当作自然语言请求发送给 AI。

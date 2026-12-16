@@ -1280,6 +1280,12 @@ def install_cli(args):
     return 0
 
 
+def normalize_rest(rest):
+    if len(rest) > 1 and all(not arg.startswith("-") for arg in rest):
+        return [" ".join(rest)]
+    return list(rest)
+
+
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -1315,10 +1321,10 @@ def main():
     if not rest and sys.stdin.isatty():
         usage()
         return 1
-    if len(rest) > 1 and all(not arg.startswith("-") for arg in rest):
-        rest = [" ".join(rest)]
+    rest = normalize_rest(rest)
     command = build_command(agent, rest)
     return subprocess.run(command).returncode
 
 
-raise SystemExit(main())
+if __name__ == "__main__":
+    raise SystemExit(main())
